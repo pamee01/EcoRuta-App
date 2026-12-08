@@ -3,7 +3,7 @@ class UserModel {
   final String cedula;
   String name;
   String email;
-  final String role; // 'citizen' | 'driver'
+  final String role; // 'citizen' | 'driver' | 'admin'
   String? zoneId;
   int ecoPoints;
 
