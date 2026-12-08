@@ -75,6 +75,23 @@ void main() {
       expect((await repo.reportById(r.id))!.zoneId, 'z1');
     });
 
+    test('administrador y zona de los conductores', () async {
+      // Restricción de una base anterior al rol admin.
+      await db.execute('ALTER TABLE users DROP CONSTRAINT users_role_check');
+      await db.execute(
+          "ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('citizen','driver'))");
+      await (await connect()).close();
+
+      await repo.createUser(
+          UserModel(id: 'd1', cedula: '2', name: 'Luis', email: 'l@x.com', role: 'driver'), 'hash');
+      expect((await repo.drivers()).map((u) => u.id), ['d1']);
+      expect((await repo.setDriverZone('d1', 'z2'))!.zoneId, 'z2');
+      expect((await repo.setDriverZone('d1', null))!.zoneId, isNull);
+      expect(await repo.setDriverZone('u1', 'z2'), isNull);
+      expect((await repo.makeAdmin('ANA@x.com'))!.role, 'admin');
+      expect(await repo.makeAdmin('nadie@x.com'), isNull);
+    });
+
     test('busca el correo sin distinguir mayúsculas', () async {
       expect((await repo.userByEmail('ana@x.com'))?.id, 'u1');
     });

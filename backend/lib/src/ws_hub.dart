@@ -54,14 +54,14 @@ class WsHub {
     _rooms.putIfAbsent(room, () => {}).add(c);
   }
 
-  /// Al cambiar de zona, saca al usuario de las salas anteriores.
-  void moveUser(String userId, String zoneId) {
+  /// Al cambiar de zona (o quedarse sin ella), saca al usuario de las salas anteriores.
+  void moveUser(String userId, String? zoneId) {
     for (final c in _byUser[userId] ?? <_Client>{}) {
       for (final r in c.rooms) {
         _remove(_rooms, r, c);
       }
       c.rooms.clear();
-      _join(c, 'zone:$zoneId');
+      if (zoneId != null) _join(c, 'zone:$zoneId');
     }
   }
 

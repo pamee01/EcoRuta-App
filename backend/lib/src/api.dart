@@ -105,7 +105,9 @@ class Api {
       ..post('/devices', _registerDevice)
       ..post('/devices/unregister', _unregisterDevice)
       ..post('/routes/start', _startRoute)
-      ..get('/chat/<zoneId>', _chatHistory);
+      ..get('/chat/<zoneId>', _chatHistory)
+      ..get('/admin/drivers', _drivers)
+      ..put('/admin/drivers/<id>/zone', _setDriverZone);
     return const Pipeline()
         .addMiddleware(_errors())
         .addMiddleware(_auth())
@@ -146,6 +148,12 @@ class Api {
         if (user == null) return err(401, 'Token inválido');
         return inner(req.change(context: {'user': user}));
       };
+
+  Response _noZone(UserModel u) => err(
+      400,
+      u.role == 'driver'
+          ? 'Un administrador debe asignarte una zona'
+          : 'Elige tu zona primero');
 
   UserModel _u(Request r) => r.context['user'] as UserModel;
 
@@ -251,6 +259,9 @@ class Api {
     if (name != null && name.isEmpty) name = null;
     if (name != null && name.length > _maxName) return err(400, 'Nombre demasiado largo');
     String? zone = b['zoneId'] is String ? b['zoneId'] as String : null;
+    if (zone != null && _u(r).role == 'driver') {
+      return err(403, 'Tu zona la asigna un administrador');
+    }
     if (zone != null && !await repo.zoneExists(zone)) return err(400, 'Zona no existe');
     final u = await repo.updateProfile(_u(r).id, name: name, zoneId: zone);
     if (zone != null) hub.moveUser(u.id, zone);
@@ -265,7 +276,7 @@ class Api {
   Future<Response> _createReport(Request r) async {
     final u = _u(r);
     // Sin zona, ningún conductor podría recogerlo.
-    if (u.zoneId == null) return err(400, 'Elige tu zona primero');
+    if (u.zoneId == null) return _noZone(u);
     final b = await _body(r);
     final desc = '${b['description'] ?? ''}'.trim();
     final lat = b['lat'], lng = b['lng'];
@@ -326,8 +337,13 @@ class Api {
     return jsonRes(list.map((e) => e.toJson()).toList());
   }
 
+  /// Pendientes de la zona del usuario. El administrador ve todas, o la que pida.
   Future<Response> _mapReports(Request r) async {
-    final list = await repo.pendingReports(zoneId: r.url.queryParameters['zoneId']);
+    final u = _u(r);
+    final admin = u.role == 'admin';
+    if (!admin && u.zoneId == null) return jsonRes([]);
+    final list = await repo.pendingReports(
+        zoneId: admin ? r.url.queryParameters['zoneId'] : u.zoneId);
     return jsonRes(list.map((e) => e.toJson()).toList());
   }
 
@@ -343,14 +359,16 @@ class Api {
     if (current.zoneId == null || current.zoneId != u.zoneId) {
       return err(403, 'El reporte no es de tu zona');
     }
-    final res = await repo.setReportStatus(id, status as String, points: _pointsPerReport);
+    // Un conductor no gana puntos recogiendo sus propios reportes.
+    final points = current.userId == u.id ? 0 : _pointsPerReport;
+    final res = await repo.setReportStatus(id, status as String, points: points);
     final rep = res.report;
     if (rep == null) return err(404, 'Reporte no encontrado');
 
     if (res.changed) {
       hub.broadcast('zone:${rep.zoneId}', {'type': 'report_status', 'id': id, 'status': status});
     }
-    if (res.awarded) {
+    if (res.awarded && points > 0) {
       final owner = await repo.userById(rep.userId);
       if (owner != null) {
         unawaited(notifier.notifyUser(
@@ -397,7 +415,7 @@ class Api {
     final u = _u(r);
     if (u.role != 'driver') return err(403, 'Solo conductores');
     final zoneId = u.zoneId;
-    if (zoneId == null) return err(400, 'Elige tu zona primero');
+    if (zoneId == null) return _noZone(u);
     final zone = (await repo.zones()).where((z) => z.id == zoneId).firstOrNull;
     final last = _routeCooldown[zoneId];
     if (last != null && DateTime.now().difference(last) < _routeCooldownTime) {
@@ -414,6 +432,26 @@ class Api {
       if (!sent) _routeCooldown.remove(zoneId);
     }));
     return jsonRes({'sent': true});
+  }
+
+  // ---------- Administración ----------
+  Future<Response> _drivers(Request r) async {
+    if (_u(r).role != 'admin') return err(403, 'Solo administradores');
+    return jsonRes((await repo.drivers()).map((u) => u.toJson()).toList());
+  }
+
+  /// `zoneId` null le quita la zona al conductor.
+  Future<Response> _setDriverZone(Request r, String id) async {
+    if (_u(r).role != 'admin') return err(403, 'Solo administradores');
+    final b = await _body(r);
+    final zone = b['zoneId'];
+    if (!b.containsKey('zoneId') || zone is! String?) return err(400, 'Zona requerida');
+    if (zone != null && !await repo.zoneExists(zone)) return err(400, 'Zona no existe');
+    final driver = await repo.setDriverZone(id, zone);
+    if (driver == null) return err(404, 'Conductor no encontrado');
+    hub.moveUser(id, zone);
+    hub.notifyUser(id, {'type': 'zone_changed', 'zoneId': zone});
+    return jsonRes(driver.toJson());
   }
 
   // ---------- Chat ----------

@@ -118,6 +118,23 @@ class Repository {
     return _user(r.first);
   }
 
+  Future<UserModel?> makeAdmin(String email) async {
+    final r = await _q(
+        "UPDATE users SET role = 'admin' WHERE lower(email) = lower(@e) RETURNING *", {'e': email});
+    return r.isEmpty ? null : _user(r.first);
+  }
+
+  Future<List<UserModel>> drivers() async =>
+      (await _q("SELECT * FROM users WHERE role = 'driver' ORDER BY name, id")).map(_user).toList();
+
+  /// Con `zoneId` null le quita la zona. Devuelve null si no es un conductor.
+  Future<UserModel?> setDriverZone(String id, String? zoneId) async {
+    final r = await _q(
+        "UPDATE users SET zone_id = @z WHERE id = @id AND role = 'driver' RETURNING *",
+        {'id': id, 'z': zoneId});
+    return r.isEmpty ? null : _user(r.first);
+  }
+
   /// Resta los puntos y registra el canje. Devuelve null si no alcanzan.
   Future<UserModel?> redeem(String userId, Reward reward) => _db.runTx((tx) async {
         final r = await tx.execute(
