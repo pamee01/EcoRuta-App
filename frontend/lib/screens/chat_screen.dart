@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'dart:async';
 import '../api.dart';
+import '../location.dart';
 import '../realtime.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -19,14 +20,16 @@ class _ChatScreenState extends State<ChatScreen> {
   StreamSubscription<Position>? gps;
   bool sharing = false;
   String? _loadedZoneId;
+  bool _loadFailed = false;
 
-  String? get zoneId => Api.user!.zoneId;
+  String? get zoneId => Api.user?.zoneId;
 
   @override
   void initState() {
     super.initState();
     _loadHistoryIfNeeded();
     sub = Realtime.events.listen((e) {
+      if (e['type'] == 'reconnected' && zoneId != null) _loadHistory(zoneId!);
       if (e['type'] == 'chat' && e['zoneId'] == zoneId && mounted) {
         setState(() => messages.add(ChatMessage.fromJson(e)));
       }
@@ -42,13 +45,29 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _loadHistoryIfNeeded() {
     final z = zoneId;
-    if (z == null || z == _loadedZoneId) return;
+    if (z == null || (z == _loadedZoneId && !_loadFailed)) return;
+    if (z != _loadedZoneId) messages.clear();
     _loadedZoneId = z;
-    messages.clear();
+    _loadFailed = false;
+    _loadHistory(z);
+  }
+
+  void _loadHistory(String z) {
     Api.chatHistory(z).then((h) {
-      if (mounted && z == _loadedZoneId) setState(() => messages.addAll(h));
+      if (!mounted || z != _loadedZoneId) return;
+      // Pueden haber llegado mensajes en vivo durante la carga.
+      bool loaded(ChatMessage m) => h.any((x) =>
+          x.senderId == m.senderId && x.text == m.text && x.at.isAtSameMomentAs(m.at));
+      final all = [...h, ...messages.where((m) => !loaded(m))]
+        ..sort((a, b) => a.at.compareTo(b.at));
+      setState(() {
+        _loadFailed = false;
+        messages
+          ..clear()
+          ..addAll(all);
+      });
     }).catchError((_) {
-      if (z == _loadedZoneId) _loadedZoneId = null;
+      if (mounted && z == _loadedZoneId) setState(() => _loadFailed = true);
     });
   }
 
@@ -57,34 +76,54 @@ class _ChatScreenState extends State<ChatScreen> {
     sub?.cancel();
     userSub?.cancel();
     gps?.cancel();
+    input.dispose();
     super.dispose();
+  }
+
+  void _msg(String t) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
   }
 
   void _send() {
     final t = input.text.trim();
     if (t.isEmpty || zoneId == null) return;
-    Realtime.send({'type': 'chat', 'zoneId': zoneId, 'text': t});
-    input.clear();
+    if (Realtime.send({'type': 'chat', 'zoneId': zoneId, 'text': t})) {
+      input.clear();
+    } else {
+      _msg('Sin conexión. Intenta de nuevo en unos segundos.');
+    }
+  }
+
+  void _stopSharing() {
+    gps?.cancel();
+    if (mounted) setState(() => sharing = false);
   }
 
   /// Solo conductores: transmite su ubicación a los ciudadanos de la zona.
   Future<void> _toggleShare() async {
     if (sharing) {
-      await gps?.cancel();
-      setState(() => sharing = false);
+      _stopSharing();
       return;
     }
-    var perm = await Geolocator.checkPermission();
-    if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
-    if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) return;
+    if (!await ensureLocationPermission()) {
+      _msg('Permiso de ubicación denegado');
+      return;
+    }
+    if (!mounted) return;
     gps = Geolocator.getPositionStream(
       locationSettings: const LocationSettings(distanceFilter: 10),
-    ).listen((p) => Realtime.send({
-          'type': 'location',
-          'zoneId': zoneId,
-          'lat': p.latitude,
-          'lng': p.longitude,
-        }));
+    ).listen(
+      (p) => Realtime.send({
+        'type': 'location',
+        'zoneId': zoneId,
+        'lat': p.latitude,
+        'lng': p.longitude,
+      }),
+      onError: (_) {
+        _stopSharing();
+        _msg('Se dejó de compartir la ubicación. Revisa el GPS.');
+      },
+    );
     setState(() => sharing = true);
     Api.startRoute().catchError((_) {}); // push a los ciudadanos de la zona
   }
@@ -109,6 +148,15 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
       ]),
       body: Column(children: [
+        if (_loadFailed)
+          ListTile(
+            leading: const Icon(Icons.error_outline),
+            title: const Text('No se pudieron cargar los mensajes'),
+            trailing: TextButton(
+              onPressed: () => setState(_loadHistoryIfNeeded),
+              child: const Text('Reintentar'),
+            ),
+          ),
         Expanded(
           child: ListView.builder(
             padding: const EdgeInsets.all(8),

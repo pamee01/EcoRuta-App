@@ -16,6 +16,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
   late Future<List<ReportModel>> future = Api.myReports();
   StreamSubscription? _reportsSub;
   StreamSubscription? _wsSub;
+  StreamSubscription? _userSub;
+  String? _zoneId = Api.user!.zoneId;
 
   @override
   void initState() {
@@ -25,7 +27,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
     // de depender de que el usuario pulse "actualizar".
     _reportsSub = Api.reportsChanged.listen((_) => _reload());
     _wsSub = Realtime.events.listen((e) {
-      if (e['type'] == 'new_report') _reload();
+      // 'notification' avisa al autor aunque esté en otra zona que su reporte.
+      const refresh = {'report_status', 'notification', 'reconnected'};
+      final driver = Api.user?.role == 'driver';
+      if (refresh.contains(e['type']) || (driver && e['type'] == 'new_report')) _reload();
+    });
+    _userSub = Api.userChanged.listen((_) {
+      if (Api.user?.zoneId == _zoneId) return;
+      _zoneId = Api.user?.zoneId;
+      _reload();
     });
   }
 
@@ -33,6 +43,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   void dispose() {
     _reportsSub?.cancel();
     _wsSub?.cancel();
+    _userSub?.cancel();
     super.dispose();
   }
 
@@ -42,6 +53,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
     setState(() {
       future = Api.myReports();
     });
+  }
+
+  Future<void> _collect(String id) async {
+    try {
+      await Api.setStatus(id, 'collected');
+      _reload();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      }
+    }
   }
 
   @override
@@ -55,7 +77,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
       body: FutureBuilder<List<ReportModel>>(
         future: future,
         builder: (_, snap) {
-          if (snap.connectionState != ConnectionState.done) {
+          // Al recargar se mantiene la lista anterior para no perder el scroll.
+          if (snap.connectionState != ConnectionState.done && !snap.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
           if (snap.hasError) return Center(child: Text('${snap.error}'));
@@ -77,10 +100,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 trailing: driver && !done
                     ? IconButton(
                         icon: const Icon(Icons.check_circle, color: Colors.green),
-                        onPressed: () async {
-                          await Api.setStatus(r.id, 'collected');
-                          _reload();
-                        },
+                        onPressed: () => _collect(r.id),
                       )
                     : Icon(done ? Icons.check : Icons.hourglass_bottom,
                         color: done ? Colors.green : Colors.orange),

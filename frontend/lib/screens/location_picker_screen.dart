@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import '../config.dart';
+import '../map_tiles.dart';
 
-/// Permite marcar manualmente un punto en el mapa (tap o arrastrando el
-/// marcador) en vez de depender siempre del GPS.
+/// Permite marcar un punto tocando el mapa, en vez de depender siempre del GPS.
 class LocationPickerScreen extends StatefulWidget {
   final LatLng? initial;
   const LocationPickerScreen({super.key, this.initial});
@@ -13,38 +14,36 @@ class LocationPickerScreen extends StatefulWidget {
 }
 
 class _LocationPickerScreenState extends State<LocationPickerScreen> {
-  static const _defaultCenter = LatLng(18.4861, -69.9312); // Santo Domingo
-  late LatLng point = widget.initial ?? _defaultCenter;
+  late LatLng? point = widget.initial;
 
   void _confirm() => Navigator.pop(context, point);
 
   @override
   Widget build(BuildContext context) {
+    final p = point;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Marca la ubicación en el mapa'),
-        actions: [IconButton(onPressed: _confirm, icon: const Icon(Icons.check))],
+        actions: [IconButton(onPressed: p == null ? null : _confirm, icon: const Icon(Icons.check))],
       ),
       body: Stack(children: [
         FlutterMap(
           options: MapOptions(
-            initialCenter: point,
+            initialCenter: widget.initial ?? defaultMapCenter,
             initialZoom: 15,
             onTap: (_, latlng) => setState(() => point = latlng),
           ),
           children: [
-            TileLayer(
-              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-              userAgentPackageName: 'com.ecoruta.app',
-            ),
+            const AppTileLayer(),
             MarkerLayer(markers: [
-              Marker(
-                point: point,
-                width: 44,
-                height: 44,
-                alignment: Alignment.topCenter,
-                child: const Icon(Icons.location_pin, color: Colors.red, size: 44),
-              ),
+              if (p != null)
+                Marker(
+                  point: p,
+                  width: 44,
+                  height: 44,
+                  alignment: Alignment.topCenter,
+                  child: const Icon(Icons.location_pin, color: Colors.red, size: 44),
+                ),
             ]),
           ],
         ),
@@ -57,10 +56,11 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
             padding: const EdgeInsets.all(12),
             child: Row(children: [
               Expanded(
-                child: Text(
-                    'Toca el mapa para elegir el punto\n${point.latitude.toStringAsFixed(5)}, ${point.longitude.toStringAsFixed(5)}'),
+                child: Text(p == null
+                    ? 'Toca el mapa para elegir el punto'
+                    : '${p.latitude.toStringAsFixed(5)}, ${p.longitude.toStringAsFixed(5)}'),
               ),
-              FilledButton(onPressed: _confirm, child: const Text('Usar este punto')),
+              FilledButton(onPressed: p == null ? null : _confirm, child: const Text('Usar este punto')),
             ]),
           ),
         ),

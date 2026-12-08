@@ -5,6 +5,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
 import '../api.dart';
+import '../location.dart';
 import 'location_picker_screen.dart';
 
 class ReportScreen extends StatefulWidget {
@@ -19,24 +20,37 @@ class _ReportScreenState extends State<ReportScreen> {
   double? lat;
   double? lng;
   bool sending = false;
+  int _locationRequest = 0; // descarta respuestas de GPS que llegan tarde
+
+  @override
+  void dispose() {
+    desc.dispose();
+    super.dispose();
+  }
 
   Future<void> _takePhoto() async {
     final f = await ImagePicker().pickImage(source: ImageSource.camera, imageQuality: 60, maxWidth: 1280);
-    if (f != null) setState(() => photo = f);
+    if (f != null && mounted) setState(() => photo = f);
   }
 
   Future<void> _locate() async {
-    var perm = await Geolocator.checkPermission();
-    if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
-    if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) {
-      _msg('Permiso de ubicación denegado');
-      return;
+    final request = ++_locationRequest;
+    try {
+      if (!await ensureLocationPermission()) {
+        _msg('Permiso de ubicación denegado');
+        return;
+      }
+      final p = await Geolocator.getCurrentPosition();
+      if (!mounted || request != _locationRequest) return;
+      setState(() {
+        lat = p.latitude;
+        lng = p.longitude;
+      });
+    } catch (_) {
+      if (request == _locationRequest) {
+        _msg('No se pudo obtener tu ubicación. Activa el GPS o marca el punto en el mapa.');
+      }
     }
-    final p = await Geolocator.getCurrentPosition();
-    setState(() {
-      lat = p.latitude;
-      lng = p.longitude;
-    });
   }
 
   Future<void> _pickOnMap() async {
@@ -45,7 +59,8 @@ class _ReportScreenState extends State<ReportScreen> {
       context,
       MaterialPageRoute(builder: (_) => LocationPickerScreen(initial: initial)),
     );
-    if (result != null) {
+    if (result != null && mounted) {
+      _locationRequest++;
       setState(() {
         lat = result.latitude;
         lng = result.longitude;
@@ -53,12 +68,13 @@ class _ReportScreenState extends State<ReportScreen> {
     }
   }
 
-  void _msg(String t) =>
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
+  void _msg(String t) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
+  }
 
   Future<void> _send() async {
     if (desc.text.trim().isEmpty || lat == null || lng == null) {
-      _msg('Agrega una descripción y tu ubicación');
+      _msg('Agrega una descripción y la ubicación');
       return;
     }
     setState(() => sending = true);
@@ -71,6 +87,8 @@ class _ReportScreenState extends State<ReportScreen> {
         lng: lng!,
         photoBase64: b64,
       );
+      if (!mounted) return;
+      _locationRequest++;
       desc.clear();
       setState(() {
         photo = null;

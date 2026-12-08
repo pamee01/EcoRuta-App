@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'package:ecoruta_shared/ecoruta_shared.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import '../api.dart';
+import '../config.dart';
+import '../map_tiles.dart';
 import '../realtime.dart';
 
 class MapScreen extends StatefulWidget {
@@ -14,25 +17,40 @@ class MapScreen extends StatefulWidget {
 class _MapScreenState extends State<MapScreen> {
   List<ReportModel> points = [];
   List<ZoneModel> zones = [];
-  ZoneModel? selected;
+  String? selectedId;
+  String? userZoneId = Api.user!.zoneId;
   LatLng? truck; // posición en vivo del camión
-  var sub;
+  final subs = <StreamSubscription>[];
+
+  ZoneModel? get selected => zones.where((z) => z.id == selectedId).firstOrNull;
 
   @override
   void initState() {
     super.initState();
     _load();
-    sub = Realtime.events.listen((e) {
-      if (e['type'] == 'location' && mounted) {
+    subs.add(Realtime.events.listen((e) {
+      if (e['type'] == 'location' && e['zoneId'] == userZoneId && mounted) {
         setState(() => truck = LatLng((e['lat'] as num).toDouble(), (e['lng'] as num).toDouble()));
       }
-      if (e['type'] == 'new_report') _load();
-    });
+      if (const {'new_report', 'report_status', 'reconnected'}.contains(e['type'])) _load();
+    }));
+    subs.add(Api.reportsChanged.listen((_) => _load()));
+    subs.add(Api.userChanged.listen((_) {
+      final zone = Api.user?.zoneId;
+      if (zone == userZoneId || !mounted) return;
+      setState(() {
+        userZoneId = zone;
+        selectedId = zone ?? selectedId;
+        truck = null;
+      });
+    }));
   }
 
   @override
   void dispose() {
-    sub?.cancel();
+    for (final s in subs) {
+      s.cancel();
+    }
     super.dispose();
   }
 
@@ -44,46 +62,46 @@ class _MapScreenState extends State<MapScreen> {
       setState(() {
         zones = z;
         points = p;
-        selected ??= z.where((x) => x.id == Api.user!.zoneId).firstOrNull ?? z.firstOrNull;
+        if (selected == null) {
+          selectedId = z.any((x) => x.id == userZoneId) ? userZoneId : z.firstOrNull?.id;
+        }
       });
     } catch (_) {}
   }
 
   @override
   Widget build(BuildContext context) {
-    final route = selected?.path.map((p) => LatLng(p[0], p[1])).toList() ?? [];
+    final zone = selected;
+    final route = zone?.path.map((p) => LatLng(p[0], p[1])).toList() ?? [];
     return Scaffold(
       appBar: AppBar(
         title: const Text('Mapa de recolección'),
         actions: [
           if (zones.isNotEmpty)
-            DropdownButton<ZoneModel>(
-              value: selected,
+            DropdownButton<String>(
+              value: zone?.id,
               underline: const SizedBox(),
               items: zones
-                  .map((z) => DropdownMenuItem(value: z, child: Text(z.name)))
+                  .map((z) => DropdownMenuItem(value: z.id, child: Text(z.name)))
                   .toList(),
-              onChanged: (z) => setState(() => selected = z),
+              onChanged: (id) => setState(() => selectedId = id),
             ),
         ],
       ),
       body: Column(children: [
-        if (selected != null)
+        if (zone != null)
           ListTile(
               dense: true,
               leading: const Icon(Icons.schedule),
-              title: Text(selected!.schedule)),
+              title: Text(zone.schedule)),
         Expanded(
           child: FlutterMap(
             options: MapOptions(
-              initialCenter: route.isNotEmpty ? route.first : const LatLng(18.4617, -69.3086),
+              initialCenter: route.isNotEmpty ? route.first : defaultMapCenter,
               initialZoom: 14,
             ),
             children: [
-              TileLayer(
-                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                userAgentPackageName: 'com.ecoruta.app',
-              ),
+              const AppTileLayer(),
               if (route.isNotEmpty)
                 PolylineLayer(polylines: [
                   Polyline(points: route, strokeWidth: 4, color: Colors.green),

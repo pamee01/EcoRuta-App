@@ -17,6 +17,14 @@ class _AuthScreenState extends State<AuthScreen> {
   final email = TextEditingController();
   final pass = TextEditingController();
 
+  @override
+  void dispose() {
+    for (final c in [cedula, name, email, pass]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
   Future<void> _submit() async {
     setState(() => loading = true);
     try {

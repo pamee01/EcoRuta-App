@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../api.dart';
 import '../push.dart';
@@ -16,6 +17,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   int index = 0;
+  StreamSubscription? sub;
 
   @override
   void initState() {
@@ -23,7 +25,7 @@ class _HomeScreenState extends State<HomeScreen> {
     Realtime.connect();
     // Notificaciones en vivo (FCM se agrega después para segundo plano).
     Push.registerForUser();
-    Realtime.events.listen((e) {
+    sub = Realtime.events.listen((e) {
       if (e['type'] == 'notification' && mounted) {
         // Con push activo, el aviso visual lo muestra FCM (evita duplicados).
         if (!Push.ready) {
@@ -31,9 +33,15 @@ class _HomeScreenState extends State<HomeScreen> {
             content: Text('${e['title']}: ${e['body']}'),
           ));
         }
-        Api.refreshMe();
+        Api.refreshMe().catchError((_) {});
       }
     });
+  }
+
+  @override
+  void dispose() {
+    sub?.cancel();
+    super.dispose();
   }
 
   @override
