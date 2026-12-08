@@ -1,0 +1,15 @@
+# Nunca subir credenciales
+backend/firebase-service-account.json
+backend/uploads/
+frontend/android/app/google-services.json
+frontend/ios/Runner/GoogleService-Info.plist
+
+# Artefactos de build Dart/Flutter
+.dart_tool/
+build/
+.flutter-plugins-dependencies
+*.iml
+.idea/
+android/.gradle/
+android/.kotlin/
+android/local.properties

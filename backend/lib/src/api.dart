@@ -1,0 +1,292 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:dart_jsonwebtoken/dart_jsonwebtoken.dart';
+import 'package:dbcrypt/dbcrypt.dart';
+import 'package:ecoruta_shared/ecoruta_shared.dart';
+import 'package:postgres/postgres.dart';
+import 'package:shelf/shelf.dart';
+import 'package:shelf_router/shelf_router.dart';
+
+import 'cedula.dart';
+import 'jce_service.dart';
+import 'notifier.dart';
+import 'repository.dart';
+import 'ws_hub.dart';
+
+Response jsonRes(Object? body, {int status = 200}) => Response(
+      status,
+      body: jsonEncode(body),
+      headers: {'content-type': 'application/json'},
+    );
+
+Response err(int status, String message) => jsonRes({'error': message}, status: status);
+
+Future<UserModel?> verifyToken(String token, String secret, Repository repo) async {
+  try {
+    final jwt = JWT.verify(token, SecretKey(secret));
+    return await repo.userById('${jwt.payload['sub']}');
+  } catch (_) {
+    return null;
+  }
+}
+
+class Api {
+  final Repository repo;
+  final JceService jce;
+  final String secret;
+  final WsHub hub;
+  final Notifier notifier;
+  final _routeCooldown = <String, DateTime>{};
+  Api(this.repo, this.jce, this.secret, this.hub, this.notifier);
+
+  Handler get handler {
+    final r = Router()
+      ..post('/auth/register', _register)
+      ..post('/auth/login', _login)
+      ..get('/me', _me)
+      ..put('/me', _updateMe)
+      ..get('/zones', _zones)
+      ..get('/rewards', _rewards)
+      ..post('/rewards/<id>/redeem', _redeem)
+      ..post('/reports', _createReport)
+      ..get('/reports', _listReports)
+      ..get('/reports/map', _mapReports)
+      ..patch('/reports/<id>/status', _setStatus)
+      ..post('/devices', _registerDevice)
+      ..post('/devices/unregister', _unregisterDevice)
+      ..post('/routes/start', _startRoute)
+      ..get('/chat/<zoneId>', _chatHistory);
+    return const Pipeline()
+        .addMiddleware(_errors())
+        .addMiddleware(_auth())
+        .addHandler(r.call);
+  }
+
+  Middleware _errors() => (inner) => (req) async {
+        try {
+          return await inner(req);
+        } on FormatException {
+          return err(400, 'JSON inválido');
+        } on TypeError {
+          return err(400, 'Datos inválidos');
+        } catch (e, st) {
+          stderr.writeln('ERROR ${req.method} ${req.url}: $e\n$st');
+          return err(500, 'Error interno');
+        }
+      };
+
+  Middleware _auth() => (inner) => (req) async {
+        if (req.url.path.startsWith('auth/')) return inner(req);
+        final h = req.headers['authorization'] ?? '';
+        if (!h.startsWith('Bearer ')) return err(401, 'No autenticado');
+        final user = await verifyToken(h.substring(7), secret, repo);
+        if (user == null) return err(401, 'Token inválido');
+        return inner(req.change(context: {'user': user}));
+      };
+
+  UserModel _u(Request r) => r.context['user'] as UserModel;
+
+  String _token(UserModel u) => JWT({'sub': u.id, 'role': u.role})
+      .sign(SecretKey(secret), expiresIn: const Duration(days: 7));
+
+  Future<Map<String, dynamic>> _body(Request r) async =>
+      jsonDecode(await r.readAsString()) as Map<String, dynamic>;
+
+  // ---------- Auth ----------
+  Future<Response> _register(Request r) async {
+    final b = await _body(r);
+    final cedula = normalizeCedula('${b['cedula'] ?? ''}');
+    final name = '${b['name'] ?? ''}'.trim();
+    final email = '${b['email'] ?? ''}'.trim();
+    final password = '${b['password'] ?? ''}';
+    final role = b['role'] == 'driver' ? 'driver' : 'citizen';
+
+    if (name.isEmpty || !email.contains('@') || password.length < 6) {
+      return err(400, 'Nombre, correo válido y contraseña (mín. 6) requeridos');
+    }
+    final check = await jce.verify(cedula);
+    if (!check.valid) return err(400, check.message ?? 'Cédula no verificada');
+    if (await repo.userByCedula(cedula) != null) return err(409, 'Cédula ya registrada');
+    if (await repo.userByEmail(email) != null) return err(409, 'Correo ya registrado');
+
+    try {
+      final u = await repo.createUser(
+        UserModel(
+          id: newId('u'),
+          cedula: cedula,
+          name: check.fullName ?? name,
+          email: email,
+          role: role,
+        ),
+        DBCrypt().hashpw(password, DBCrypt().gensalt()),
+      );
+      return jsonRes({'token': _token(u), 'user': u.toJson()}, status: 201);
+    } on ServerException catch (e) {
+      if (e.code == '23505') return err(409, 'Cédula o correo ya registrados');
+      rethrow;
+    }
+  }
+
+  Future<Response> _login(Request r) async {
+    final b = await _body(r);
+    final u = await repo.userByEmail('${b['email'] ?? ''}');
+    final hash = u == null ? null : await repo.passwordHash(u.id);
+    if (u == null || hash == null || !DBCrypt().checkpw('${b['password'] ?? ''}', hash)) {
+      return err(401, 'Credenciales incorrectas');
+    }
+    return jsonRes({'token': _token(u), 'user': u.toJson()});
+  }
+
+  // ---------- Perfil ----------
+  Response _me(Request r) => jsonRes(_u(r).toJson());
+
+  Future<Response> _updateMe(Request r) async {
+    final b = await _body(r);
+    String? name = b['name'] is String ? (b['name'] as String).trim() : null;
+    if (name != null && name.isEmpty) name = null;
+    String? zone = b['zoneId'] is String ? b['zoneId'] as String : null;
+    if (zone != null && !await repo.zoneExists(zone)) return err(400, 'Zona no existe');
+    final u = await repo.updateProfile(_u(r).id, name: name, zoneId: zone);
+    return jsonRes(u.toJson());
+  }
+
+  // ---------- Zonas / rutas ----------
+  Future<Response> _zones(Request r) async =>
+      jsonRes((await repo.zones()).map((z) => z.toJson()).toList());
+
+  // ---------- Reportes ----------
+  Future<Response> _createReport(Request r) async {
+    final u = _u(r);
+    final b = await _body(r);
+    final desc = '${b['description'] ?? ''}'.trim();
+    final lat = (b['lat'] as num?)?.toDouble();
+    final lng = (b['lng'] as num?)?.toDouble();
+    if (desc.isEmpty || lat == null || lng == null) {
+      return err(400, 'Descripción y ubicación requeridas');
+    }
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return err(400, 'Ubicación inválida');
+
+    final id = newId('r');
+    String? photoUrl;
+    final photo = b['photoBase64'];
+    if (photo is String && photo.isNotEmpty) {
+      final bytes = base64Decode(photo);
+      if (bytes.length > 5 * 1024 * 1024) return err(413, 'Foto demasiado grande (máx. 5 MB)');
+      final dir = Directory('uploads')..createSync(recursive: true);
+      File('${dir.path}/$id.jpg').writeAsBytesSync(bytes);
+      photoUrl = '/uploads/$id.jpg';
+    }
+    final rep = await repo.createReport(ReportModel(
+      id: id,
+      userId: u.id,
+      zoneId: u.zoneId,
+      description: desc,
+      lat: lat,
+      lng: lng,
+      photoUrl: photoUrl,
+      createdAt: DateTime.now(),
+    ));
+    if (u.zoneId != null) {
+      hub.broadcast('zone:${u.zoneId}', {'type': 'new_report', 'report': rep.toJson()});
+    }
+    return jsonRes(rep.toJson(), status: 201);
+  }
+
+  /// Ciudadano: su historial. Conductor: reportes de su zona.
+  Future<Response> _listReports(Request r) async {
+    final u = _u(r);
+    final List<ReportModel> list;
+    if (u.role == 'driver') {
+      list = u.zoneId == null ? [] : await repo.reportsByZone(u.zoneId!);
+    } else {
+      list = await repo.reportsByUser(u.id);
+    }
+    return jsonRes(list.map((e) => e.toJson()).toList());
+  }
+
+  Future<Response> _mapReports(Request r) async {
+    final list = await repo.pendingReports(zoneId: r.url.queryParameters['zoneId']);
+    return jsonRes(list.map((e) => e.toJson()).toList());
+  }
+
+  Future<Response> _setStatus(Request r, String id) async {
+    if (_u(r).role != 'driver') return err(403, 'Solo conductores');
+    final b = await _body(r);
+    final status = b['status'];
+    if (status != 'collected' && status != 'pending') return err(400, 'Estado inválido');
+
+    final res = await repo.setReportStatus(id, status as String);
+    final rep = res.report;
+    if (rep == null) return err(404, 'Reporte no encontrado');
+
+    if (res.changed && status == 'collected') {
+      await repo.addPoints(rep.userId, 10);
+      final owner = await repo.userById(rep.userId);
+      if (owner != null) {
+        unawaited(notifier.notifyUser(
+          owner.id,
+          'Reporte recogido',
+          'Ganaste 10 eco-puntos. Total: ${owner.ecoPoints}',
+          type: 'report_collected',
+        ));
+      }
+    }
+    return jsonRes(rep.toJson());
+  }
+
+  // ---------- Eco-puntos ----------
+  Future<Response> _rewards(Request r) async =>
+      jsonRes((await repo.rewards()).map((e) => e.toJson()).toList());
+
+  Future<Response> _redeem(Request r, String id) async {
+    final rw = await repo.rewardById(id);
+    if (rw == null) return err(404, 'Recompensa no existe');
+    final u = await repo.spendPoints(_u(r).id, rw.cost);
+    if (u == null) return err(400, 'Puntos insuficientes');
+    return jsonRes(u.toJson());
+  }
+
+  // ---------- Notificaciones push ----------
+  Future<Response> _registerDevice(Request r) async {
+    final b = await _body(r);
+    final token = '${b['token'] ?? ''}'.trim();
+    if (token.isEmpty || token.length > 4096) return err(400, 'Token inválido');
+    final platform = b['platform'] == 'ios' ? 'ios' : 'android';
+    await repo.upsertDeviceToken(_u(r).id, token, platform);
+    return jsonRes({'ok': true});
+  }
+
+  Future<Response> _unregisterDevice(Request r) async {
+    final b = await _body(r);
+    await repo.deleteDeviceToken(_u(r).id, '${b['token'] ?? ''}');
+    return jsonRes({'ok': true});
+  }
+
+  /// El conductor avisa que salió a recoger: push a los ciudadanos de su zona.
+  Future<Response> _startRoute(Request r) async {
+    final u = _u(r);
+    if (u.role != 'driver') return err(403, 'Solo conductores');
+    final zoneId = u.zoneId;
+    if (zoneId == null) return err(400, 'Elige tu zona primero');
+    final last = _routeCooldown[zoneId];
+    if (last != null && DateTime.now().difference(last) < const Duration(minutes: 10)) {
+      return jsonRes({'sent': false, 'reason': 'cooldown'});
+    }
+    _routeCooldown[zoneId] = DateTime.now();
+    final zone = (await repo.zones()).where((z) => z.id == zoneId).firstOrNull;
+    unawaited(notifier.notifyZoneCitizens(
+      zoneId,
+      'Camión en camino',
+      'El camión de recolección inició su ruta en ${zone?.name ?? 'tu zona'}.',
+    ));
+    return jsonRes({'sent': true});
+  }
+
+  // ---------- Chat ----------
+  Future<Response> _chatHistory(Request r, String zoneId) async {
+    final u = _u(r);
+    if (u.zoneId != zoneId) return err(403, 'Solo puedes ver el chat de tu zona');
+    return jsonRes((await repo.messages(zoneId)).map((m) => m.toJson()).toList());
+  }
+}

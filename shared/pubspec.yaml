@@ -1,0 +1,5 @@
+name: ecoruta_shared
+description: Modelos compartidos entre app y servidor.
+version: 0.1.0
+environment:
+  sdk: ^3.3.0
