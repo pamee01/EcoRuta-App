@@ -20,6 +20,7 @@ class _ChatScreenState extends State<ChatScreen> {
   StreamSubscription<Position>? gps;
   bool sharing = false;
   String? _loadedZoneId;
+  bool _loadFailed = false;
 
   String? get zoneId => Api.user?.zoneId;
 
@@ -44,9 +45,10 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _loadHistoryIfNeeded() {
     final z = zoneId;
-    if (z == null || z == _loadedZoneId) return;
+    if (z == null || (z == _loadedZoneId && !_loadFailed)) return;
+    if (z != _loadedZoneId) messages.clear();
     _loadedZoneId = z;
-    messages.clear();
+    _loadFailed = false;
     _loadHistory(z);
   }
 
@@ -59,12 +61,13 @@ class _ChatScreenState extends State<ChatScreen> {
       final all = [...h, ...messages.where((m) => !loaded(m))]
         ..sort((a, b) => a.at.compareTo(b.at));
       setState(() {
+        _loadFailed = false;
         messages
           ..clear()
           ..addAll(all);
       });
     }).catchError((_) {
-      if (z == _loadedZoneId) _loadedZoneId = null;
+      if (mounted && z == _loadedZoneId) setState(() => _loadFailed = true);
     });
   }
 
@@ -145,6 +148,15 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
       ]),
       body: Column(children: [
+        if (_loadFailed)
+          ListTile(
+            leading: const Icon(Icons.error_outline),
+            title: const Text('No se pudieron cargar los mensajes'),
+            trailing: TextButton(
+              onPressed: () => setState(_loadHistoryIfNeeded),
+              child: const Text('Reintentar'),
+            ),
+          ),
         Expanded(
           child: ListView.builder(
             padding: const EdgeInsets.all(8),

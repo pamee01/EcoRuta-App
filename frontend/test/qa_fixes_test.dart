@@ -281,4 +281,45 @@ void main() {
     expect(Api.token, isNull);
     expect((await SharedPreferences.getInstance()).getString('token'), isNull);
   });
+
+  testWidgets('chat: si falla la carga avisa y permite reintentar', (t) async {
+    var n = 0;
+    await http.runWithClient(() async {
+      Api.user = u('A');
+      await t.pumpWidget(const MaterialApp(home: ChatScreen()));
+      await t.pumpAndSettle();
+      expect(find.text('hola A'), findsNothing);
+      await t.tap(find.text('Reintentar'));
+      await t.pumpAndSettle();
+      expect(find.text('hola A'), findsOneWidget);
+      expect(find.text('Reintentar'), findsNothing);
+    },
+        () => MockClient(
+            (r) async => n++ == 0 ? js({'error': 'boom'}, 500) : js([msg('A', 'hola A')])));
+  });
+
+  testWidgets('chat: volver rápido a la misma zona no duplica el historial', (t) async {
+    final pending = <Completer<http.Response>>[];
+    await http.runWithClient(() async {
+      Api.user = u('A');
+      await t.pumpWidget(const MaterialApp(home: ChatScreen()));
+      await Api.updateMe({'zoneId': 'B'});
+      await t.pump();
+      await Api.updateMe({'zoneId': 'A'});
+      await t.pump();
+      expect(pending, hasLength(3));
+      for (final (i, z) in ['A', 'B', 'A'].indexed) {
+        pending[i].complete(js([msg(z, 'hola $z')]));
+      }
+      await t.pumpAndSettle();
+      expect(find.text('hola A'), findsOneWidget);
+      expect(find.text('hola B'), findsNothing);
+    }, () => MockClient((r) {
+      if (r.method == 'PUT') {
+        return Future.value(js(u(jsonDecode(r.body)['zoneId'] as String).toJson()));
+      }
+      pending.add(Completer());
+      return pending.last.future;
+    }));
+  });
 }
