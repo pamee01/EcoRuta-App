@@ -20,6 +20,7 @@ class _MapScreenState extends State<MapScreen> {
   String? selectedId;
   String? userZoneId = Api.user!.zoneId;
   LatLng? truck; // posición en vivo del camión
+  int _loadSeq = 0; // descarta respuestas de una zona anterior
   final subs = <StreamSubscription>[];
 
   ZoneModel? get selected => zones.where((z) => z.id == selectedId).firstOrNull;
@@ -42,7 +43,9 @@ class _MapScreenState extends State<MapScreen> {
         userZoneId = zone;
         selectedId = zone ?? selectedId;
         truck = null;
+        points = [];
       });
+      _load();
     }));
   }
 
@@ -55,10 +58,11 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   Future<void> _load() async {
+    final seq = ++_loadSeq;
     try {
       final z = await Api.zones();
       final p = await Api.mapReports();
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         zones = z;
         points = p;
@@ -86,6 +90,10 @@ class _MapScreenState extends State<MapScreen> {
                   .toList(),
               onChanged: (id) => setState(() => selectedId = id),
             ),
+          // El administrador no está en ninguna zona: no recibe avisos en vivo.
+          if (Api.user?.role == 'admin')
+            IconButton(
+                tooltip: 'Actualizar', onPressed: _load, icon: const Icon(Icons.refresh)),
         ],
       ),
       body: Column(children: [

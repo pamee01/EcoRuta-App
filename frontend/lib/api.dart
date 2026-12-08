@@ -110,6 +110,19 @@ class Api {
     _userChanged.add(null);
   }
 
+  /// Un administrador cambió la zona del conductor (aviso por WebSocket).
+  static void applyZone(String? zoneId) {
+    if (user == null) return;
+    user!.zoneId = zoneId;
+    _userChanged.add(null);
+  }
+
+  static Future<List<UserModel>> drivers() async =>
+      (await _req('GET', '/admin/drivers') as List).map((e) => UserModel.fromJson(e)).toList();
+
+  static Future<UserModel> setDriverZone(String id, String? zoneId) async =>
+      UserModel.fromJson(await _req('PUT', '/admin/drivers/$id/zone', {'zoneId': zoneId}));
+
   static Future<List<ZoneModel>> zones() async =>
       (await _req('GET', '/zones') as List).map((e) => ZoneModel.fromJson(e)).toList();
 

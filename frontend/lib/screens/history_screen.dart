@@ -83,7 +83,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
           }
           if (snap.hasError) return Center(child: Text('${snap.error}'));
           final list = snap.data!;
-          if (list.isEmpty) return const Center(child: Text('Sin reportes todavía'));
+          if (list.isEmpty) {
+            return Center(
+                child: Text(driver && Api.user?.zoneId == null
+                    ? 'Un administrador debe asignarte una zona'
+                    : 'Sin reportes todavía'));
+          }
           return ListView.separated(
             itemCount: list.length,
             separatorBuilder: (_, __) => const Divider(height: 1),

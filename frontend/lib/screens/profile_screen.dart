@@ -93,6 +93,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
     Realtime.connect();
   }
 
+  String _roleName(String role) => switch (role) {
+        'driver' => 'Conductor',
+        'admin' => 'Administrador',
+        _ => 'Ciudadano',
+      };
+
+  /// El conductor no elige su zona: la asigna un administrador.
+  Widget _driverZone(String? zoneId) => ListTile(
+        leading: const Icon(Icons.place),
+        title: const Text('Mi zona'),
+        subtitle: Text(zoneId == null
+            ? 'Un administrador debe asignarte una zona'
+            : zones.where((z) => z.id == zoneId).firstOrNull?.name ?? ''),
+      );
+
   @override
   Widget build(BuildContext context) {
     final u = Api.user!;
@@ -102,42 +117,46 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ListTile(
           leading: const CircleAvatar(child: Icon(Icons.person)),
           title: Text(u.name),
-          subtitle: Text('${u.email}\nCédula: ${u.cedula} · ${u.role == 'driver' ? 'Conductor' : 'Ciudadano'}'),
+          subtitle: Text('${u.email}\nCédula: ${u.cedula} · ${_roleName(u.role)}'),
           isThreeLine: true,
           trailing: IconButton(onPressed: _editName, icon: const Icon(Icons.edit)),
         ),
         const SizedBox(height: 8),
-        DropdownButtonFormField<String>(
-          key: ValueKey(_zoneErrors),
-          value: zones.any((z) => z.id == u.zoneId) ? u.zoneId : null,
-          decoration: const InputDecoration(labelText: 'Mi zona', border: OutlineInputBorder()),
-          items: zones.map((z) => DropdownMenuItem(value: z.id, child: Text(z.name))).toList(),
-          onChanged: _setZone,
-        ),
-        const Divider(height: 32),
-        Text('Eco-puntos: ${u.ecoPoints}',
-            style: Theme.of(context).textTheme.headlineSmall),
-        const SizedBox(height: 8),
-        for (final r in rewards)
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.card_giftcard),
-              title: Text(r.name),
-              subtitle: Text('${r.cost} puntos'),
-              trailing: FilledButton(
-                onPressed: u.ecoPoints >= r.cost
-                    ? () async {
-                        try {
-                          await Api.redeem(r.id);
-                        } catch (e) {
-                          _error(e);
+        if (u.role == 'driver') _driverZone(u.zoneId),
+        if (u.role == 'citizen')
+          DropdownButtonFormField<String>(
+            key: ValueKey(_zoneErrors),
+            value: zones.any((z) => z.id == u.zoneId) ? u.zoneId : null,
+            decoration: const InputDecoration(labelText: 'Mi zona', border: OutlineInputBorder()),
+            items: zones.map((z) => DropdownMenuItem(value: z.id, child: Text(z.name))).toList(),
+            onChanged: _setZone,
+          ),
+        if (u.role != 'admin') ...[
+          const Divider(height: 32),
+          Text('Eco-puntos: ${u.ecoPoints}',
+              style: Theme.of(context).textTheme.headlineSmall),
+          const SizedBox(height: 8),
+          for (final r in rewards)
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.card_giftcard),
+                title: Text(r.name),
+                subtitle: Text('${r.cost} puntos'),
+                trailing: FilledButton(
+                  onPressed: u.ecoPoints >= r.cost
+                      ? () async {
+                          try {
+                            await Api.redeem(r.id);
+                          } catch (e) {
+                            _error(e);
+                          }
                         }
-                      }
-                    : null,
-                child: const Text('Canjear'),
+                      : null,
+                  child: const Text('Canjear'),
+                ),
               ),
             ),
-          ),
+        ],
         const SizedBox(height: 16),
         OutlinedButton.icon(
           onPressed: () async {

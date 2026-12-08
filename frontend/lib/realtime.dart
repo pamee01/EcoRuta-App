@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 import 'api.dart';
 
@@ -14,6 +15,9 @@ class Realtime {
   static Timer? _retry;
   static final _ctrl = StreamController<Map<String, dynamic>>.broadcast();
   static Stream<Map<String, dynamic>> get events => _ctrl.stream;
+
+  @visibleForTesting
+  static void emit(Map<String, dynamic> e) => _ctrl.add(e);
 
   static void connect() {
     if (_ch != null) return;

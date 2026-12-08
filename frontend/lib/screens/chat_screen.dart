@@ -38,6 +38,10 @@ class _ChatScreenState extends State<ChatScreen> {
     // elegir zona en Perfil, así que escuchamos el cambio de usuario para
     // habilitar el chat y cargar su historial sin esperar a otra navegación.
     userSub = Api.userChanged.listen((_) {
+      if (sharing && zoneId != _loadedZoneId) {
+        _stopSharing();
+        _msg('Tu zona cambió: se dejó de compartir la ubicación');
+      }
       if (mounted) setState(() {});
       _loadHistoryIfNeeded();
     });
@@ -45,11 +49,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _loadHistoryIfNeeded() {
     final z = zoneId;
-    if (z == null || (z == _loadedZoneId && !_loadFailed)) return;
+    if (z == _loadedZoneId && !_loadFailed) return;
     if (z != _loadedZoneId) messages.clear();
     _loadedZoneId = z;
     _loadFailed = false;
-    _loadHistory(z);
+    if (z != null) _loadHistory(z);
   }
 
   void _loadHistory(String z) {
@@ -109,7 +113,7 @@ class _ChatScreenState extends State<ChatScreen> {
       _msg('Permiso de ubicación denegado');
       return;
     }
-    if (!mounted) return;
+    if (!mounted || zoneId == null) return;
     gps = Geolocator.getPositionStream(
       locationSettings: const LocationSettings(distanceFilter: 10),
     ).listen(
@@ -133,7 +137,10 @@ class _ChatScreenState extends State<ChatScreen> {
     if (zoneId == null) {
       return Scaffold(
         appBar: AppBar(title: const Text('Chat')),
-        body: const Center(child: Text('Elige tu zona en Perfil para usar el chat')),
+        body: Center(
+            child: Text(Api.user?.role == 'driver'
+                ? 'Un administrador debe asignarte una zona'
+                : 'Elige tu zona en Perfil para usar el chat')),
       );
     }
     final driver = Api.user!.role == 'driver';
