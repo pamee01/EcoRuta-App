@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:latlong2/latlong.dart';
 import '../api.dart';
+import 'location_picker_screen.dart';
 
 class ReportScreen extends StatefulWidget {
   const ReportScreen({super.key});
@@ -14,7 +16,8 @@ class ReportScreen extends StatefulWidget {
 class _ReportScreenState extends State<ReportScreen> {
   final desc = TextEditingController();
   XFile? photo;
-  Position? pos;
+  double? lat;
+  double? lng;
   bool sending = false;
 
   Future<void> _takePhoto() async {
@@ -30,14 +33,31 @@ class _ReportScreenState extends State<ReportScreen> {
       return;
     }
     final p = await Geolocator.getCurrentPosition();
-    setState(() => pos = p);
+    setState(() {
+      lat = p.latitude;
+      lng = p.longitude;
+    });
+  }
+
+  Future<void> _pickOnMap() async {
+    final initial = lat != null && lng != null ? LatLng(lat!, lng!) : null;
+    final result = await Navigator.push<LatLng>(
+      context,
+      MaterialPageRoute(builder: (_) => LocationPickerScreen(initial: initial)),
+    );
+    if (result != null) {
+      setState(() {
+        lat = result.latitude;
+        lng = result.longitude;
+      });
+    }
   }
 
   void _msg(String t) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
 
   Future<void> _send() async {
-    if (desc.text.trim().isEmpty || pos == null) {
+    if (desc.text.trim().isEmpty || lat == null || lng == null) {
       _msg('Agrega una descripción y tu ubicación');
       return;
     }
@@ -47,14 +67,15 @@ class _ReportScreenState extends State<ReportScreen> {
       if (photo != null) b64 = base64Encode(await File(photo!.path).readAsBytes());
       await Api.createReport(
         description: desc.text.trim(),
-        lat: pos!.latitude,
-        lng: pos!.longitude,
+        lat: lat!,
+        lng: lng!,
         photoBase64: b64,
       );
       desc.clear();
       setState(() {
         photo = null;
-        pos = null;
+        lat = null;
+        lng = null;
       });
       _msg('Reporte enviado');
     } catch (e) {
@@ -83,9 +104,16 @@ class _ReportScreenState extends State<ReportScreen> {
           OutlinedButton.icon(
               onPressed: _locate,
               icon: const Icon(Icons.my_location),
-              label: Text(pos == null
-                  ? 'Usar mi ubicación'
-                  : '${pos!.latitude.toStringAsFixed(5)}, ${pos!.longitude.toStringAsFixed(5)}')),
+              label: const Text('Usar mi ubicación actual')),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+              onPressed: _pickOnMap,
+              icon: const Icon(Icons.map),
+              label: const Text('Marcar en el mapa')),
+          if (lat != null && lng != null) ...[
+            const SizedBox(height: 8),
+            Text('Ubicación elegida: ${lat!.toStringAsFixed(5)}, ${lng!.toStringAsFixed(5)}'),
+          ],
           const SizedBox(height: 16),
           FilledButton(
               onPressed: sending ? null : _send, child: const Text('Enviar reporte')),
