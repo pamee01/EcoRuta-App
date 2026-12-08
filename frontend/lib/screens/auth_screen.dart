@@ -16,16 +16,29 @@ class _AuthScreenState extends State<AuthScreen> {
   final name = TextEditingController();
   final email = TextEditingController();
   final pass = TextEditingController();
+  final driverCode = TextEditingController();
 
   @override
   void dispose() {
-    for (final c in [cedula, name, email, pass]) {
+    for (final c in [cedula, name, email, pass, driverCode]) {
       c.dispose();
     }
     super.dispose();
   }
 
+  void _msg(String t) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(t)));
+  }
+
   Future<void> _submit() async {
+    final asDriver = register && role == 'driver';
+    if (asDriver && driverCode.text.trim().isEmpty) {
+      _msg('Escribe el código de conductor');
+      return;
+    }
     setState(() => loading = true);
     try {
       if (register) {
@@ -35,6 +48,7 @@ class _AuthScreenState extends State<AuthScreen> {
           'email': email.text,
           'password': pass.text,
           'role': role,
+          if (asDriver) 'driverCode': driverCode.text.trim(),
         });
       } else {
         await Api.login(email.text, pass.text);
@@ -43,10 +57,7 @@ class _AuthScreenState extends State<AuthScreen> {
       Navigator.pushReplacement(
           context, MaterialPageRoute(builder: (_) => const HomeScreen()));
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$e')));
-      }
+      _msg('$e');
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -102,6 +113,16 @@ class _AuthScreenState extends State<AuthScreen> {
                     selected: {role},
                     onSelectionChanged: (s) => setState(() => role = s.first),
                   ),
+                  if (role == 'driver') ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: driverCode,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: const InputDecoration(
+                          labelText: 'Código de conductor', border: OutlineInputBorder()),
+                    ),
+                  ],
                 ],
                 const SizedBox(height: 20),
                 SizedBox(
