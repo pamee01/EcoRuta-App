@@ -1,16 +1,32 @@
-# Nunca subir credenciales
-backend/firebase-service-account.json
-backend/uploads/
+# Credenciales y configuración local
 .env
-frontend/android/app/google-services.json
-frontend/ios/Runner/GoogleService-Info.plist
+.env.*
+!.env.example
+*service-account*.json
+google-services.json
+GoogleService-Info.plist
+key.properties
+*.jks
+*.keystore
 
-# Artefactos de build Dart/Flutter
+# Fotos subidas al servidor
+backend/uploads/
+
+# Artefactos de Dart y Flutter
 .dart_tool/
 build/
+coverage/
+.flutter-plugins
 .flutter-plugins-dependencies
+
+# Android
+frontend/android/.gradle/
+frontend/android/.kotlin/
+frontend/android/local.properties
+
+# Editores y sistema operativo
 *.iml
 .idea/
-android/.gradle/
-android/.kotlin/
-android/local.properties
+.DS_Store
+Thumbs.db
+*.log
