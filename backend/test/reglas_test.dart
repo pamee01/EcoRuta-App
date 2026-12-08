@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dart_jsonwebtoken/dart_jsonwebtoken.dart';
+import 'package:dbcrypt/dbcrypt.dart';
 import 'package:ecoruta_server/src/api.dart';
 import 'package:ecoruta_server/src/jce_service.dart';
 import 'package:ecoruta_server/src/notifier.dart';
@@ -18,11 +19,21 @@ const secret = 'secreto-de-prueba';
 /// Repositorio en memoria: cubre las reglas de la API, no el SQL.
 class FakeRepo implements Repository {
   final users = <String, UserModel>{};
+  final passwords = <String, String>{};
   final reports = <String, ReportModel>{};
   final saved = <ChatMessage>[];
 
   @override
   Future<UserModel?> userById(String id) async => users[id];
+  @override
+  Future<UserModel?> userByEmail(String email) async {
+    for (final u in users.values) {
+      if (u.email == email) return u;
+    }
+    return null;
+  }
+  @override
+  Future<String?> passwordHash(String userId) async => passwords[userId];
   @override
   Future<ReportModel?> reportById(String id) async => reports[id];
   @override
@@ -61,6 +72,7 @@ void main() {
     repo.users['d1'] = user('d1', 'driver', 'z1');
     repo.users['c1'] = user('c1', 'citizen', 'z1');
     repo.users['c2'] = user('c2', 'citizen', 'z2');
+    repo.passwords['c1'] = DBCrypt().hashpw('correcta123', DBCrypt().gensalt());
     for (final z in ['z1', 'z2']) {
       repo.reports[z] = ReportModel(
           id: z, userId: 'c1', zoneId: z, description: 'x', lat: 1, lng: 1, createdAt: DateTime(2026));
@@ -82,6 +94,18 @@ void main() {
   test('rechaza cuerpos demasiado grandes', () async {
     final r = await call('POST', 'reports', 'c1', 'x' * (9 * 1024 * 1024));
     expect(r.statusCode, 413);
+  });
+
+  test('bloquea el login tras varios intentos fallidos', () async {
+    final creds = {'email': 'c1@example.com', 'password': 'mala'};
+    for (var i = 0; i < 5; i++) {
+      expect((await call('POST', 'auth/login', 'c1', creds)).statusCode, 401);
+    }
+    expect((await call('POST', 'auth/login', 'c1', creds)).statusCode, 429);
+    expect(
+        (await call('POST', 'auth/login', 'c1', {'email': 'c1@example.com', 'password': 'correcta123'}))
+            .statusCode,
+        429);
   });
 
   group('websocket', () {

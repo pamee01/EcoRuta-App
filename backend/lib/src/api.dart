@@ -35,8 +35,32 @@ Future<UserModel?> verifyToken(String token, String secret, Repository repo) asy
 const _maxPhotoBytes = 5 * 1024 * 1024;
 const _maxBodyBytes = 8 * 1024 * 1024; // una foto de 5 MB en base64 ocupa ~6,7 MB
 const _pointsPerReport = 10;
+const _maxLoginAttempts = 5;
+const _loginLockout = Duration(minutes: 15);
 
 class _BodyTooLarge implements Exception {}
+
+/// Cuenta intentos fallidos de login por correo para frenar fuerza bruta.
+class _LoginThrottle {
+  final _fails = <String, (int count, DateTime since)>{};
+
+  bool isLocked(String email) {
+    final f = _fails[email];
+    if (f == null) return false;
+    if (DateTime.now().difference(f.$2) > _loginLockout) {
+      _fails.remove(email);
+      return false;
+    }
+    return f.$1 >= _maxLoginAttempts;
+  }
+
+  void onFailure(String email) {
+    final f = _fails[email];
+    _fails[email] = (f == null ? 1 : f.$1 + 1, f?.$2 ?? DateTime.now());
+  }
+
+  void onSuccess(String email) => _fails.remove(email);
+}
 
 class Api {
   final Repository repo;
@@ -45,6 +69,7 @@ class Api {
   final WsHub hub;
   final Notifier notifier;
   final _routeCooldown = <String, DateTime>{};
+  final _loginThrottle = _LoginThrottle();
   Api(this.repo, this.jce, this.secret, this.hub, this.notifier);
 
   Handler get handler {
@@ -145,11 +170,17 @@ class Api {
 
   Future<Response> _login(Request r) async {
     final b = await _body(r);
-    final u = await repo.userByEmail('${b['email'] ?? ''}');
+    final email = '${b['email'] ?? ''}'.trim().toLowerCase();
+    if (_loginThrottle.isLocked(email)) {
+      return err(429, 'Demasiados intentos. Intenta de nuevo en unos minutos');
+    }
+    final u = await repo.userByEmail(email);
     final hash = u == null ? null : await repo.passwordHash(u.id);
     if (u == null || hash == null || !DBCrypt().checkpw('${b['password'] ?? ''}', hash)) {
+      _loginThrottle.onFailure(email);
       return err(401, 'Credenciales incorrectas');
     }
+    _loginThrottle.onSuccess(email);
     return jsonRes({'token': _token(u), 'user': u.toJson()});
   }
 
