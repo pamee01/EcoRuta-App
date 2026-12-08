@@ -37,7 +37,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   void _reload() {
-    if (mounted) setState(() => future = Api.myReports());
+    if (!mounted) return;
+    // Con llaves: si el callback de setState devuelve un Future, Flutter lanza un error.
+    setState(() {
+      future = Api.myReports();
+    });
   }
 
   @override

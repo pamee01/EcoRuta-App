@@ -46,7 +46,9 @@ class _ChatScreenState extends State<ChatScreen> {
     _loadedZoneId = z;
     messages.clear();
     Api.chatHistory(z).then((h) {
-      if (mounted) setState(() => messages.addAll(h));
+      if (mounted && z == _loadedZoneId) setState(() => messages.addAll(h));
+    }).catchError((_) {
+      if (z == _loadedZoneId) _loadedZoneId = null;
     });
   }
 
