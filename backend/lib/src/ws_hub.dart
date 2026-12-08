@@ -42,6 +42,17 @@ class WsHub {
     _rooms.putIfAbsent(room, () => {}).add(c);
   }
 
+  /// Al cambiar de zona, saca al usuario de las salas anteriores.
+  void moveUser(String userId, String zoneId) {
+    for (final c in _byUser[userId] ?? <_Client>{}) {
+      for (final r in c.rooms) {
+        _rooms[r]?.remove(c);
+      }
+      c.rooms.clear();
+      _join(c, 'zone:$zoneId');
+    }
+  }
+
   void _drop(_Client c) {
     for (final r in c.rooms) {
       _rooms[r]?.remove(c);
@@ -56,16 +67,20 @@ class WsHub {
       final room = 'zone:$zoneId';
       switch (m['type']) {
         case 'join':
-          if (zoneId != null && await repo.zoneExists(zoneId)) _join(c, room);
+          // c.user es una foto del momento de conectar: se consulta la zona actual.
+          final current = await repo.userById(c.user.id);
+          if (zoneId != null && current?.zoneId == zoneId) _join(c, room);
           break;
         case 'location':
           if (c.user.role != 'driver' || !c.rooms.contains(room)) return;
+          final lat = m['lat'], lng = m['lng'];
+          if (lat is! num || lng is! num || lat.abs() > 90 || lng.abs() > 180) return;
           broadcast(room, {
             'type': 'location',
             'zoneId': zoneId,
             'driverId': c.user.id,
-            'lat': m['lat'],
-            'lng': m['lng'],
+            'lat': lat,
+            'lng': lng,
           });
           break;
         case 'chat':

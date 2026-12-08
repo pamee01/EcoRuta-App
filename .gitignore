@@ -1,6 +1,7 @@
 # Nunca subir credenciales
 backend/firebase-service-account.json
 backend/uploads/
+.env
 frontend/android/app/google-services.json
 frontend/ios/Runner/GoogleService-Info.plist
 

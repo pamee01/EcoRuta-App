@@ -116,10 +116,6 @@ class Repository {
     return _user(r.first);
   }
 
-  Future<void> addPoints(String userId, int points) => _q(
-      'UPDATE users SET eco_points = eco_points + @p WHERE id = @id',
-      {'p': points, 'id': userId});
-
   /// Resta puntos de forma atómica. Devuelve null si no alcanzan.
   Future<UserModel?> spendPoints(String userId, int cost) async {
     final r = await _q('''
@@ -187,16 +183,45 @@ class Repository {
     return r.isEmpty ? null : _report(r.first);
   }
 
-  /// Cambia el estado. `changed` es true solo si hubo una transición real
-  /// (evita dar eco-puntos dos veces por el mismo reporte).
-  Future<({ReportModel? report, bool changed})> setReportStatus(
-      String id, String status) async {
-    final r = await _q(
-        'UPDATE reports SET status = @s WHERE id = @id AND status <> @s RETURNING *',
-        {'id': id, 's': status});
-    if (r.isNotEmpty) return (report: _report(r.first), changed: true);
-    return (report: await reportById(id), changed: false);
-  }
+  /// Cambia el estado y, la primera vez que se recoge, suma `points` al autor.
+  /// `awarded` solo es true una vez por reporte, aunque vuelva a pendiente.
+  Future<({ReportModel? report, bool changed, bool awarded})> setReportStatus(
+          String id, String status, {required int points}) =>
+      _db.runTx((tx) async {
+        final updated = await tx.execute(
+          Sql.named('UPDATE reports SET status = @s WHERE id = @id AND status <> @s RETURNING *'),
+          parameters: {'id': id, 's': status},
+        );
+        if (updated.isEmpty) {
+          final current = await tx.execute(
+            Sql.named('SELECT * FROM reports WHERE id = @id'),
+            parameters: {'id': id},
+          );
+          return (
+            report: current.isEmpty ? null : _report(current.first.toColumnMap()),
+            changed: false,
+            awarded: false,
+          );
+        }
+        final report = _report(updated.first.toColumnMap());
+        var awarded = false;
+        if (status == 'collected') {
+          final first = await tx.execute(
+            Sql.named('''
+              UPDATE reports SET points_awarded = true
+              WHERE id = @id AND NOT points_awarded RETURNING id'''),
+            parameters: {'id': id},
+          );
+          awarded = first.isNotEmpty;
+          if (awarded) {
+            await tx.execute(
+              Sql.named('UPDATE users SET eco_points = eco_points + @p WHERE id = @u'),
+              parameters: {'p': points, 'u': report.userId},
+            );
+          }
+        }
+        return (report: report, changed: true, awarded: awarded);
+      });
 
   // ---------- chat ----------
   Future<void> addMessage(ChatMessage m) => _q('''

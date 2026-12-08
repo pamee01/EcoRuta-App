@@ -3,11 +3,11 @@ services:
     image: postgres:16
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ecoruta
-      POSTGRES_PASSWORD: ecoruta
-      POSTGRES_DB: ecoruta
+      POSTGRES_USER: ${DB_USER:-ecoruta}
+      POSTGRES_PASSWORD: ${DB_PASS:?Copia .env.example a .env y define DB_PASS}
+      POSTGRES_DB: ${DB_NAME:-ecoruta}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
 volumes:

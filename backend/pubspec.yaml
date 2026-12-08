@@ -1,5 +1,6 @@
 name: ecoruta_server
 description: API REST + WebSockets de EcoRuta.
+publish_to: none
 version: 0.1.0
 environment:
   sdk: ^3.3.0
@@ -16,3 +17,5 @@ dependencies:
   postgres: ^3.4.0
   googleapis_auth: ^1.6.0
   http: ^1.2.0
+dev_dependencies:
+  test: ^1.33.0

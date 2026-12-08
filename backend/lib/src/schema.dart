@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS reports (
   status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','collected')),
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE reports ADD COLUMN IF NOT EXISTS points_awarded BOOLEAN NOT NULL DEFAULT false;
+UPDATE reports SET points_awarded = true WHERE status = 'collected' AND NOT points_awarded;
 CREATE INDEX IF NOT EXISTS reports_user_idx ON reports (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS reports_zone_idx ON reports (zone_id, status);
 

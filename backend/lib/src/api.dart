@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:dart_jsonwebtoken/dart_jsonwebtoken.dart';
 import 'package:dbcrypt/dbcrypt.dart';
 import 'package:ecoruta_shared/ecoruta_shared.dart';
@@ -30,6 +31,12 @@ Future<UserModel?> verifyToken(String token, String secret, Repository repo) asy
     return null;
   }
 }
+
+const _maxPhotoBytes = 5 * 1024 * 1024;
+const _maxBodyBytes = 8 * 1024 * 1024; // una foto de 5 MB en base64 ocupa ~6,7 MB
+const _pointsPerReport = 10;
+
+class _BodyTooLarge implements Exception {}
 
 class Api {
   final Repository repo;
@@ -66,6 +73,8 @@ class Api {
   Middleware _errors() => (inner) => (req) async {
         try {
           return await inner(req);
+        } on _BodyTooLarge {
+          return err(413, 'Solicitud demasiado grande');
         } on FormatException {
           return err(400, 'JSON inválido');
         } on TypeError {
@@ -90,8 +99,14 @@ class Api {
   String _token(UserModel u) => JWT({'sub': u.id, 'role': u.role})
       .sign(SecretKey(secret), expiresIn: const Duration(days: 7));
 
-  Future<Map<String, dynamic>> _body(Request r) async =>
-      jsonDecode(await r.readAsString()) as Map<String, dynamic>;
+  Future<Map<String, dynamic>> _body(Request r) async {
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in r.read()) {
+      bytes.add(chunk);
+      if (bytes.length > _maxBodyBytes) throw _BodyTooLarge();
+    }
+    return jsonDecode(utf8.decode(bytes.takeBytes())) as Map<String, dynamic>;
+  }
 
   // ---------- Auth ----------
   Future<Response> _register(Request r) async {
@@ -148,6 +163,7 @@ class Api {
     String? zone = b['zoneId'] is String ? b['zoneId'] as String : null;
     if (zone != null && !await repo.zoneExists(zone)) return err(400, 'Zona no existe');
     final u = await repo.updateProfile(_u(r).id, name: name, zoneId: zone);
+    if (zone != null) hub.moveUser(u.id, zone);
     return jsonRes(u.toJson());
   }
 
@@ -172,9 +188,9 @@ class Api {
     final photo = b['photoBase64'];
     if (photo is String && photo.isNotEmpty) {
       final bytes = base64Decode(photo);
-      if (bytes.length > 5 * 1024 * 1024) return err(413, 'Foto demasiado grande (máx. 5 MB)');
+      if (bytes.length > _maxPhotoBytes) return err(413, 'Foto demasiado grande (máx. 5 MB)');
       final dir = Directory('uploads')..createSync(recursive: true);
-      File('${dir.path}/$id.jpg').writeAsBytesSync(bytes);
+      await File('${dir.path}/$id.jpg').writeAsBytes(bytes);
       photoUrl = '/uploads/$id.jpg';
     }
     final rep = await repo.createReport(ReportModel(
@@ -211,23 +227,31 @@ class Api {
   }
 
   Future<Response> _setStatus(Request r, String id) async {
-    if (_u(r).role != 'driver') return err(403, 'Solo conductores');
+    final u = _u(r);
+    if (u.role != 'driver') return err(403, 'Solo conductores');
     final b = await _body(r);
     final status = b['status'];
     if (status != 'collected' && status != 'pending') return err(400, 'Estado inválido');
 
-    final res = await repo.setReportStatus(id, status as String);
+    final current = await repo.reportById(id);
+    if (current == null) return err(404, 'Reporte no encontrado');
+    if (current.zoneId == null || current.zoneId != u.zoneId) {
+      return err(403, 'El reporte no es de tu zona');
+    }
+    final res = await repo.setReportStatus(id, status as String, points: _pointsPerReport);
     final rep = res.report;
     if (rep == null) return err(404, 'Reporte no encontrado');
 
-    if (res.changed && status == 'collected') {
-      await repo.addPoints(rep.userId, 10);
+    if (res.changed) {
+      hub.broadcast('zone:${rep.zoneId}', {'type': 'report_status', 'id': id, 'status': status});
+    }
+    if (res.awarded) {
       final owner = await repo.userById(rep.userId);
       if (owner != null) {
         unawaited(notifier.notifyUser(
           owner.id,
           'Reporte recogido',
-          'Ganaste 10 eco-puntos. Total: ${owner.ecoPoints}',
+          'Ganaste $_pointsPerReport eco-puntos. Total: ${owner.ecoPoints}',
           type: 'report_collected',
         ));
       }
