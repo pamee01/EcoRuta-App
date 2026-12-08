@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'package:ecoruta_shared/ecoruta_shared.dart';
 import 'package:flutter/material.dart';
 import '../api.dart';
+import '../realtime.dart';
 
 /// Ciudadano: historial de sus reportes.
 /// Conductor: reportes de su zona, con botón para marcar como recogido.
@@ -12,8 +14,31 @@ class HistoryScreen extends StatefulWidget {
 
 class _HistoryScreenState extends State<HistoryScreen> {
   late Future<List<ReportModel>> future = Api.myReports();
+  StreamSubscription? _reportsSub;
+  StreamSubscription? _wsSub;
 
-  void _reload() => setState(() => future = Api.myReports());
+  @override
+  void initState() {
+    super.initState();
+    // La pantalla vive dentro de un IndexedStack y no se reconstruye sola al
+    // crear un reporte, así que escuchamos los cambios explícitamente en vez
+    // de depender de que el usuario pulse "actualizar".
+    _reportsSub = Api.reportsChanged.listen((_) => _reload());
+    _wsSub = Realtime.events.listen((e) {
+      if (e['type'] == 'new_report') _reload();
+    });
+  }
+
+  @override
+  void dispose() {
+    _reportsSub?.cancel();
+    _wsSub?.cancel();
+    super.dispose();
+  }
+
+  void _reload() {
+    if (mounted) setState(() => future = Api.myReports());
+  }
 
   @override
   Widget build(BuildContext context) {
