@@ -13,24 +13,30 @@ class Notifier {
   Future<void> notifyUser(String userId, String title, String body,
       {String type = 'notification'}) async {
     hub.notifyUser(userId, {'type': 'notification', 'title': title, 'body': body});
-    await _push(await repo.tokensForUser(userId), title, body, type);
+    await _push(() => repo.tokensForUser(userId), title, body, type);
   }
 
-  Future<void> notifyZoneCitizens(String zoneId, String title, String body,
-      {String type = 'route_started'}) async {
-    await _push(await repo.tokensForZoneCitizens(zoneId), title, body, type);
-  }
+  /// Devuelve false si no se pudo avisar a nadie y conviene reintentar.
+  Future<bool> notifyZoneCitizens(String zoneId, String title, String body,
+          {String type = 'route_started'}) =>
+      _push(() => repo.tokensForZoneCitizens(zoneId), title, body, type);
 
-  Future<void> _push(List<String> tokens, String title, String body, String type) async {
+  Future<bool> _push(Future<List<String>> Function() findTokens, String title, String body,
+      String type) async {
     final f = fcm;
-    if (f == null || tokens.isEmpty) return;
+    if (f == null) return true;
+    var sent = false;
     try {
-      final invalid = await f.send(tokens, title, body, data: {'type': type});
-      for (final t in invalid) {
+      final tokens = await findTokens();
+      if (tokens.isEmpty) return true;
+      final res = await f.send(tokens, title, body, data: {'type': type});
+      sent = res.failed < tokens.length;
+      for (final t in res.invalid) {
         await repo.removeDeviceToken(t);
       }
     } catch (e) {
       stderr.writeln('Error enviando push: $e');
     }
+    return sent;
   }
 }

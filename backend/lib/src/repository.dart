@@ -23,6 +23,8 @@ class Repository {
     required String database,
     required String username,
     required String password,
+    SslMode sslMode = SslMode.disable,
+    int poolSize = 10,
   }) async {
     final pool = Pool.withEndpoints(
       [
@@ -34,7 +36,7 @@ class Repository {
           password: password,
         )
       ],
-      settings: PoolSettings(maxConnectionCount: 10, sslMode: SslMode.disable),
+      settings: PoolSettings(maxConnectionCount: poolSize, sslMode: sslMode),
     );
     final repo = Repository._(pool);
     await pool.execute(schemaSql, queryMode: QueryMode.simple);
@@ -116,13 +118,23 @@ class Repository {
     return _user(r.first);
   }
 
-  /// Resta puntos de forma atómica. Devuelve null si no alcanzan.
-  Future<UserModel?> spendPoints(String userId, int cost) async {
-    final r = await _q('''
-      UPDATE users SET eco_points = eco_points - @c
-      WHERE id = @id AND eco_points >= @c RETURNING *''', {'c': cost, 'id': userId});
-    return r.isEmpty ? null : _user(r.first);
-  }
+  /// Resta los puntos y registra el canje. Devuelve null si no alcanzan.
+  Future<UserModel?> redeem(String userId, Reward reward) => _db.runTx((tx) async {
+        final r = await tx.execute(
+          Sql.named('''
+            UPDATE users SET eco_points = eco_points - @c
+            WHERE id = @id AND eco_points >= @c RETURNING *'''),
+          parameters: {'c': reward.cost, 'id': userId},
+        );
+        if (r.isEmpty) return null;
+        await tx.execute(
+          Sql.named('''
+            INSERT INTO redemptions (id, user_id, reward_id, cost)
+            VALUES (@id, @u, @r, @c)'''),
+          parameters: {'id': newId('c'), 'u': userId, 'r': reward.id, 'c': reward.cost},
+        );
+        return _user(r.first.toColumnMap());
+      });
 
   // ---------- zonas ----------
   Future<List<ZoneModel>> zones() async {

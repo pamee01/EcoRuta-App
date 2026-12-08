@@ -22,9 +22,25 @@ class FakeRepo implements Repository {
   final passwords = <String, String>{};
   final reports = <String, ReportModel>{};
   final saved = <ChatMessage>[];
+  bool down = false;
+  bool failInsert = false;
 
   @override
-  Future<UserModel?> userById(String id) async => users[id];
+  Future<UserModel?> userById(String id) async =>
+      down ? throw const SocketException('base de datos caída') : users[id];
+  @override
+  Future<UserModel?> userByCedula(String cedula) async => null;
+  @override
+  Future<UserModel> createUser(UserModel u, String passwordHash) async {
+    passwords[u.id] = passwordHash;
+    return users[u.id] = u;
+  }
+
+  @override
+  Future<ReportModel> createReport(ReportModel r) async =>
+      failInsert ? throw TypeError() : reports[r.id] = r;
+  @override
+  Future<List<ZoneModel>> zones() async => [];
   @override
   Future<UserModel?> userByEmail(String email) async {
     for (final u in users.values) {
@@ -64,11 +80,19 @@ void main() {
   late FakeRepo repo;
   late WsHub hub;
   late Handler api;
+  late Directory uploads;
+
+  Handler build({String? driverCode}) => Api(
+          repo, MockJceService(), secret, hub, Notifier(repo, hub, null),
+          uploads: uploads, driverSignupCode: driverCode)
+      .handler;
 
   setUp(() {
     repo = FakeRepo();
     hub = WsHub(repo);
-    api = Api(repo, MockJceService(), secret, hub, Notifier(repo, hub, null)).handler;
+    uploads = Directory.systemTemp.createTempSync('ecoruta_test');
+    addTearDown(() => uploads.deleteSync(recursive: true));
+    api = build();
     repo.users['d1'] = user('d1', 'driver', 'z1');
     repo.users['c1'] = user('c1', 'citizen', 'z1');
     repo.users['c2'] = user('c2', 'citizen', 'z2');
@@ -106,6 +130,109 @@ void main() {
         (await call('POST', 'auth/login', 'c1', {'email': 'c1@example.com', 'password': 'correcta123'}))
             .statusCode,
         429);
+  });
+
+  test('el login acepta espacios y mayúsculas en el correo', () async {
+    final r = await call(
+        'POST', 'auth/login', 'c1', {'email': ' C1@Example.com ', 'password': 'correcta123'});
+    expect(r.statusCode, 200);
+  });
+
+  test('los intentos simultáneos no se saltan el límite', () async {
+    final rs = await Future.wait([
+      for (var i = 0; i < 8; i++)
+        call('POST', 'auth/login', 'c1', {'email': 'nadie@example.com', 'password': 'mala'})
+    ]);
+    expect(rs.where((r) => r.statusCode == 401), hasLength(5));
+    expect(rs.where((r) => r.statusCode == 429), hasLength(3));
+  });
+
+  group('registro', () {
+    Map<String, dynamic> form(String role, [String? code]) => {
+          'cedula': '00000000000',
+          'name': 'Ana',
+          'email': 'ana@example.com',
+          'password': 'secreta1',
+          'role': role,
+          if (code != null) 'driverCode': code,
+        };
+    Future<Response> register(Map<String, dynamic> f) => call('POST', 'auth/register', 'x', f);
+
+    test('el conductor necesita el código correcto', () async {
+      api = build(driverCode: 'camion');
+      final before = repo.users.length;
+      expect((await register(form('driver'))).statusCode, 403);
+      final wrong = await register(form('driver', 'otro'));
+      expect(wrong.statusCode, 403);
+      expect(jsonDecode(await wrong.readAsString()), {'error': 'Código de conductor inválido'});
+      expect(repo.users, hasLength(before));
+      final ok = await register(form('driver', 'camion'));
+      expect(ok.statusCode, 201);
+      expect((jsonDecode(await ok.readAsString()) as Map)['user']['role'], 'driver');
+    });
+
+    test('sin código configurado no se admiten conductores', () async {
+      expect((await register(form('driver'))).statusCode, 403);
+      expect((await register(form('driver', ''))).statusCode, 403);
+    });
+
+    test('el ciudadano no necesita código', () async {
+      expect((await register(form('citizen'))).statusCode, 201);
+    });
+
+    test('limita los intentos de adivinar el código', () async {
+      api = build(driverCode: 'camion');
+      for (var i = 0; i < 5; i++) {
+        expect((await register(form('driver', '$i'))).statusCode, 403);
+      }
+      expect((await register(form('driver', 'camion'))).statusCode, 429);
+    });
+
+    test('rechaza textos demasiado largos', () async {
+      expect((await register({...form('citizen'), 'name': 'a' * 101})).statusCode, 400);
+      expect((await register({...form('citizen'), 'password': 'ñ' * 37})).statusCode, 400);
+    });
+  });
+
+  group('crear reporte', () {
+    Future<Response> create(Map<String, dynamic> extra, {String as = 'c1'}) =>
+        call('POST', 'reports', as, {'description': 'bolsa', 'lat': 1, 'lng': 1, ...extra});
+    final jpeg = base64Encode([0xFF, 0xD8, 0xFF, 0xE0, 0]);
+
+    test('exige tener zona', () async {
+      repo.users['c3'] = user('c3', 'citizen', null);
+      expect((await create({}, as: 'c3')).statusCode, 400);
+    });
+
+    test('valida tipos, longitud y foto', () async {
+      expect((await create({'lat': 'x'})).statusCode, 400);
+      expect((await create({'description': 'a' * 1001})).statusCode, 400);
+      expect((await create({'photoBase64': '%%%'})).statusCode, 400);
+      expect((await create({'photoBase64': base64Encode(utf8.encode('<html></html>'))})).statusCode, 400);
+      expect(uploads.listSync(), isEmpty);
+      expect((await create({'photoBase64': jpeg})).statusCode, 201);
+      expect(uploads.listSync(), hasLength(1));
+    });
+
+    test('si falla el guardado responde 500 y no deja la foto', () async {
+      repo.failInsert = true;
+      expect((await create({'photoBase64': jpeg})).statusCode, 500);
+      expect(uploads.listSync(), isEmpty);
+    });
+  });
+
+  test('una caída de la base de datos no se responde como token inválido', () async {
+    repo.down = true;
+    expect((await call('GET', 'zones', 'c1', '')).statusCode, 500);
+  });
+
+  test('token inválido y ruta desconocida responden JSON', () async {
+    final bad = await api(Request('GET', Uri.parse('http://localhost/me'),
+        headers: {'authorization': 'Bearer basura'}));
+    expect(bad.statusCode, 401);
+    final missing = await call('GET', 'nada', 'c1', '');
+    expect(missing.statusCode, 404);
+    expect(jsonDecode(await missing.readAsString()), contains('error'));
   });
 
   group('websocket', () {
