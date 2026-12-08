@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:ecoruta_shared/ecoruta_shared.dart';
 import 'package:http/http.dart' as http;
@@ -19,6 +20,17 @@ class Api {
 
   static String? token;
   static UserModel? user;
+
+  /// Emite cada vez que `user` cambia (login, editar perfil, elegir zona, etc.)
+  /// para que pantallas ya construidas (p. ej. dentro de un IndexedStack) puedan
+  /// refrescarse aunque su widget padre no las reconstruya.
+  static final _userChanged = StreamController<void>.broadcast();
+  static Stream<void> get userChanged => _userChanged.stream;
+
+  /// Emite cada vez que se crea un reporte nuevo, para que el historial
+  /// se refresque sin depender de que el usuario pulse "actualizar".
+  static final _reportsChanged = StreamController<void>.broadcast();
+  static Stream<void> get reportsChanged => _reportsChanged.stream;
 
   static Future<void> load() async {
     final p = await SharedPreferences.getInstance();
@@ -63,6 +75,7 @@ class Api {
     token = d['token'];
     user = UserModel.fromJson(d['user']);
     (await SharedPreferences.getInstance()).setString('token', token!);
+    _userChanged.add(null);
   }
 
   static Future<void> login(String email, String password) async =>
@@ -71,11 +84,15 @@ class Api {
   static Future<void> register(Map<String, dynamic> body) async =>
       _saveSession(await _req('POST', '/auth/register', body));
 
-  static Future<void> refreshMe() async =>
-      user = UserModel.fromJson(await _req('GET', '/me'));
+  static Future<void> refreshMe() async {
+    user = UserModel.fromJson(await _req('GET', '/me'));
+    _userChanged.add(null);
+  }
 
-  static Future<void> updateMe(Map<String, dynamic> body) async =>
-      user = UserModel.fromJson(await _req('PUT', '/me', body));
+  static Future<void> updateMe(Map<String, dynamic> body) async {
+    user = UserModel.fromJson(await _req('PUT', '/me', body));
+    _userChanged.add(null);
+  }
 
   static Future<List<ZoneModel>> zones() async =>
       (await _req('GET', '/zones') as List).map((e) => ZoneModel.fromJson(e)).toList();
@@ -95,13 +112,15 @@ class Api {
     required double lat,
     required double lng,
     String? photoBase64,
-  }) =>
-      _req('POST', '/reports', {
-        'description': description,
-        'lat': lat,
-        'lng': lng,
-        'photoBase64': photoBase64,
-      });
+  }) async {
+    await _req('POST', '/reports', {
+      'description': description,
+      'lat': lat,
+      'lng': lng,
+      'photoBase64': photoBase64,
+    });
+    _reportsChanged.add(null);
+  }
 
   static Future<void> setStatus(String id, String status) =>
       _req('PATCH', '/reports/$id/status', {'status': status});
@@ -111,6 +130,7 @@ class Api {
 
   static Future<void> redeem(String id) async {
     user = UserModel.fromJson(await _req('POST', '/rewards/$id/redeem'));
+    _userChanged.add(null);
   }
 
   static Future<List<ChatMessage>> chatHistory(String zoneId) async =>
