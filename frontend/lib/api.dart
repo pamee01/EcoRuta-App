@@ -4,19 +4,18 @@ import 'package:ecoruta_shared/ecoruta_shared.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
+import 'config.dart';
 
 class ApiException implements Exception {
   final String message;
-  ApiException(this.message);
+  final int? statusCode;
+  ApiException(this.message, [this.statusCode]);
   @override
   String toString() => message;
 }
 
 class Api {
-  // 10.0.2.2 = localhost del PC visto desde el emulador de Android.
-  // En un celular real, usa la IP de tu PC (ej. 192.168.1.10).
-  static const host = '10.0.2.2:8080';
-  static const base = 'http://$host/api';
+  static const _timeout = Duration(seconds: 30);
 
   static String? token;
   static UserModel? user;
@@ -32,14 +31,17 @@ class Api {
   static final _reportsChanged = StreamController<void>.broadcast();
   static Stream<void> get reportsChanged => _reportsChanged.stream;
 
+  /// Restaura la sesión guardada. Solo la descarta si el servidor la rechaza;
+  /// si no hay conexión, lanza ApiException para poder reintentar.
   static Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     token = p.getString('token');
     if (token != null) {
       try {
         user = UserModel.fromJson(await _req('GET', '/me'));
-      } catch (_) {
-        token = null;
+      } on ApiException catch (e) {
+        if (e.statusCode != 401) rethrow;
+        await logout();
       }
     }
   }
@@ -51,22 +53,36 @@ class Api {
   }
 
   static Future<dynamic> _req(String method, String path, [Object? body]) async {
-    final uri = Uri.parse('$base$path');
+    final uri = Uri.parse('$apiBaseUrl/api$path');
     final headers = {
       'content-type': 'application/json',
       if (token != null) 'authorization': 'Bearer $token',
     };
     final enc = body == null ? null : jsonEncode(body);
-    final res = switch (method) {
-      'GET' => await http.get(uri, headers: headers),
-      'POST' => await http.post(uri, headers: headers, body: enc),
-      'PUT' => await http.put(uri, headers: headers, body: enc),
-      'PATCH' => await http.patch(uri, headers: headers, body: enc),
-      _ => throw ArgumentError(method),
-    };
-    final data = jsonDecode(res.body);
+    final http.Response res;
+    try {
+      res = await switch (method) {
+        'GET' => http.get(uri, headers: headers),
+        'POST' => http.post(uri, headers: headers, body: enc),
+        'PUT' => http.put(uri, headers: headers, body: enc),
+        'PATCH' => http.patch(uri, headers: headers, body: enc),
+        _ => throw ArgumentError(method),
+      }
+          .timeout(_timeout);
+    } on TimeoutException {
+      throw ApiException('El servidor tardó demasiado en responder');
+    } on http.ClientException {
+      throw ApiException('No se pudo conectar con el servidor');
+    }
+    Object? data;
+    try {
+      data = jsonDecode(res.body);
+    } on FormatException {
+      throw ApiException('Respuesta inesperada del servidor (${res.statusCode})', res.statusCode);
+    }
     if (res.statusCode >= 400) {
-      throw ApiException(data is Map ? '${data['error']}' : 'Error ${res.statusCode}');
+      throw ApiException(
+          data is Map ? '${data['error']}' : 'Error ${res.statusCode}', res.statusCode);
     }
     return data;
   }
@@ -149,8 +165,13 @@ class Api {
     await _req('POST', '/routes/start');
   }
 
-  static String photoUrl(String path) => 'http://$host$path';
+  static String photoUrl(String path) => '$apiBaseUrl$path';
 
-  static WebSocketChannel connectWs() =>
-      WebSocketChannel.connect(Uri.parse('ws://$host/ws?token=$token'));
+  static WebSocketChannel connectWs() {
+    final uri = Uri.parse('$apiBaseUrl/ws');
+    return WebSocketChannel.connect(uri.replace(
+      scheme: uri.scheme == 'https' ? 'wss' : 'ws',
+      queryParameters: {'token': token ?? ''},
+    ));
+  }
 }

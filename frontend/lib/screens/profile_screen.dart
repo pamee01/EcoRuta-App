@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:ecoruta_shared/ecoruta_shared.dart';
 import 'package:flutter/material.dart';
 import '../api.dart';
@@ -14,26 +15,55 @@ class ProfileScreen extends StatefulWidget {
 class _ProfileScreenState extends State<ProfileScreen> {
   List<ZoneModel> zones = [];
   List<Reward> rewards = [];
+  final subs = <StreamSubscription>[];
+  int _zoneErrors = 0; // al cambiar, el desplegable vuelve a la zona guardada
 
   @override
   void initState() {
     super.initState();
-    Future.wait([Api.zones(), Api.rewards(), Api.refreshMe()]).then((r) {
+    _load();
+    subs.add(Api.userChanged.listen((_) {
+      if (mounted && Api.user != null) setState(() {});
+    }));
+    subs.add(Realtime.events.listen((e) {
+      if (e['type'] == 'reconnected') _load();
+    }));
+  }
+
+  @override
+  void dispose() {
+    for (final s in subs) {
+      s.cancel();
+    }
+    super.dispose();
+  }
+
+  void _error(Object e) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+  }
+
+  Future<void> _load() async {
+    try {
+      final z = await Api.zones();
+      final r = await Api.rewards();
+      await Api.refreshMe();
       if (!mounted) return;
       setState(() {
-        zones = r[0] as List<ZoneModel>;
-        rewards = r[1] as List<Reward>;
+        zones = z;
+        rewards = r;
       });
-    });
+    } catch (e) {
+      _error(e);
+    }
   }
 
   Future<void> _editName() async {
-    final c = TextEditingController(text: Api.user!.name);
+    var name = Api.user!.name;
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Editar nombre'),
-        content: TextField(controller: c),
+        content: TextFormField(initialValue: name, onChanged: (v) => name = v),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancelar')),
           FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Guardar')),
@@ -41,18 +71,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
     );
     if (ok == true) {
-      await Api.updateMe({'name': c.text});
-      setState(() {});
+      try {
+        await Api.updateMe({'name': name});
+      } catch (e) {
+        _error(e);
+      }
     }
   }
 
   Future<void> _setZone(String? id) async {
     if (id == null) return;
-    await Api.updateMe({'zoneId': id});
+    try {
+      await Api.updateMe({'zoneId': id});
+    } catch (e) {
+      _error(e);
+      if (mounted) setState(() => _zoneErrors++);
+      return;
+    }
     // Reconecta para unirse a la sala de la nueva zona.
     Realtime.close();
     Realtime.connect();
-    setState(() {});
   }
 
   @override
@@ -70,6 +108,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
         const SizedBox(height: 8),
         DropdownButtonFormField<String>(
+          key: ValueKey(_zoneErrors),
           value: zones.any((z) => z.id == u.zoneId) ? u.zoneId : null,
           decoration: const InputDecoration(labelText: 'Mi zona', border: OutlineInputBorder()),
           items: zones.map((z) => DropdownMenuItem(value: z.id, child: Text(z.name))).toList(),
@@ -90,12 +129,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ? () async {
                         try {
                           await Api.redeem(r.id);
-                          setState(() {});
                         } catch (e) {
-                          if (mounted) {
-                            ScaffoldMessenger.of(context)
-                                .showSnackBar(SnackBar(content: Text('$e')));
-                          }
+                          _error(e);
                         }
                       }
                     : null,

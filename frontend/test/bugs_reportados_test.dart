@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:ecoruta_app/api.dart';
+import 'package:ecoruta_app/config.dart';
 import 'package:ecoruta_app/screens/chat_screen.dart';
 import 'package:ecoruta_app/screens/history_screen.dart';
 import 'package:ecoruta_app/screens/report_screen.dart';
@@ -114,9 +115,9 @@ void main() {
     await t.tap(find.text('Enviar reporte'));
     await t.pumpAndSettle();
 
-    // Al noreste del centro inicial (Santo Domingo: 18.4861, -69.9312).
+    // Al noreste del centro inicial.
     final report = backend.reports.single;
-    expect(report['lat'], greaterThan(18.4861));
-    expect(report['lng'], greaterThan(-69.9312));
+    expect(report['lat'], greaterThan(defaultMapCenter.latitude));
+    expect(report['lng'], greaterThan(defaultMapCenter.longitude));
   });
 }
