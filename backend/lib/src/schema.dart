@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS reports (
 );
 ALTER TABLE reports ADD COLUMN IF NOT EXISTS points_awarded BOOLEAN NOT NULL DEFAULT false;
 UPDATE reports SET points_awarded = true WHERE status = 'collected' AND NOT points_awarded;
+-- Reportes antiguos sin zona: toman la de su autor en cuanto la tenga.
+UPDATE reports r SET zone_id = u.zone_id FROM users u
+  WHERE u.id = r.user_id AND r.zone_id IS NULL AND u.zone_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS reports_user_idx ON reports (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS reports_zone_idx ON reports (zone_id, status);
 
@@ -51,6 +54,15 @@ CREATE TABLE IF NOT EXISTS rewards (
   name TEXT NOT NULL,
   cost INTEGER NOT NULL CHECK (cost > 0)
 );
+
+CREATE TABLE IF NOT EXISTS redemptions (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id),
+  reward_id  TEXT NOT NULL REFERENCES rewards(id),
+  cost       INTEGER NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS redemptions_user_idx ON redemptions (user_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS device_tokens (
   token      TEXT PRIMARY KEY,
