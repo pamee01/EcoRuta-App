@@ -15,29 +15,45 @@ class _ChatScreenState extends State<ChatScreen> {
   final input = TextEditingController();
   final messages = <ChatMessage>[];
   StreamSubscription? sub;
+  StreamSubscription? userSub;
   StreamSubscription<Position>? gps;
   bool sharing = false;
+  String? _loadedZoneId;
 
   String? get zoneId => Api.user!.zoneId;
 
   @override
   void initState() {
     super.initState();
-    if (zoneId != null) {
-      Api.chatHistory(zoneId!).then((h) {
-        if (mounted) setState(() => messages.addAll(h));
-      });
-    }
+    _loadHistoryIfNeeded();
     sub = Realtime.events.listen((e) {
       if (e['type'] == 'chat' && e['zoneId'] == zoneId && mounted) {
         setState(() => messages.add(ChatMessage.fromJson(e)));
       }
+    });
+    // La pantalla vive dentro de un IndexedStack y no se reconstruye sola al
+    // elegir zona en Perfil, así que escuchamos el cambio de usuario para
+    // habilitar el chat y cargar su historial sin esperar a otra navegación.
+    userSub = Api.userChanged.listen((_) {
+      if (mounted) setState(() {});
+      _loadHistoryIfNeeded();
+    });
+  }
+
+  void _loadHistoryIfNeeded() {
+    final z = zoneId;
+    if (z == null || z == _loadedZoneId) return;
+    _loadedZoneId = z;
+    messages.clear();
+    Api.chatHistory(z).then((h) {
+      if (mounted) setState(() => messages.addAll(h));
     });
   }
 
   @override
   void dispose() {
     sub?.cancel();
+    userSub?.cancel();
     gps?.cancel();
     super.dispose();
   }
