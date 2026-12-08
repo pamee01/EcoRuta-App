@@ -1,0 +1,32 @@
+# Credenciales y configuración local
+.env
+.env.*
+!.env.example
+*service-account*.json
+google-services.json
+GoogleService-Info.plist
+key.properties
+*.jks
+*.keystore
+
+# Fotos subidas al servidor
+backend/uploads/
+
+# Artefactos de Dart y Flutter
+.dart_tool/
+build/
+coverage/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Android
+frontend/android/.gradle/
+frontend/android/.kotlin/
+frontend/android/local.properties
+
+# Editores y sistema operativo
+*.iml
+.idea/
+.DS_Store
+Thumbs.db
+*.log
